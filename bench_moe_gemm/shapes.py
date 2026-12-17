@@ -1,0 +1,61 @@
+"""Shape tables for Xeon CPU GEMM & MoE benchmarks.
+
+Organized simply as:
+  - M lists (decode / prefill are comments only)
+  - Shape lists with model annotations (add a new model by appending 1 line)
+"""
+
+from __future__ import annotations
+
+# ---------------------------------------------------------------------------
+# GEMM shapes: [M] + [(N, K, model_name)]
+# ---------------------------------------------------------------------------
+GEMM_M_LIST = [
+    # decode
+    1,
+    4,
+    16,
+    # prefill
+    256,
+    512,
+    1024,
+    4096,
+]
+
+# (N, K, model)
+GEMM_SHAPES = [
+    (2880, 2880, "gpt-oss-20b"),
+    (5760, 2880, "gpt-oss-20b"),
+    (4096, 2816, "gemma4-26b-a4b"),
+    (2112, 2816, "gemma4-26b-a4b"),
+    (4096, 7168, "deepseek-v3-tp8"),
+    (4096, 2048, "qwen3.5-35b-a3b"),
+    (4096, 4096, "glm-5.3-flash"),
+    (4096, 1024, "generic-smallK"),
+    (12288, 4096, "generic-largeN"),
+]
+
+# ---------------------------------------------------------------------------
+# MoE shapes: [M] + [(E, topk, N, K, model_name, activation, has_bias)]
+# ---------------------------------------------------------------------------
+MOE_M_LIST = [
+    # decode
+    1,
+    4,
+    16,
+    # prefill
+    256,
+    1024,
+    4096,
+]
+
+# (E, topk, N, K, model, activation, has_bias)
+# activation: "silu", "gelu", or "swiglu" (clamped swiglu with alpha=1.702, limit=7.0)
+MOE_SHAPES = [
+    (32, 4, 2880, 2880, "gpt-oss-20b", "swiglu", True),
+    (128, 8, 704, 2816, "gemma4-26b-a4b", "gelu", False),
+    (256, 8, 384, 7168, "deepseek-v3-tp8", "silu", False),
+    (256, 8, 512, 2048, "qwen3.5-35b-a3b", "silu", False),
+    (128, 8, 1024, 4096, "glm-5.3-flash", "silu", False),
+    (288, 8, 256, 2048, "glm-5-next", "silu", False),
+]

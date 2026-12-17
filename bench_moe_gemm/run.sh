@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Runner wrapper for the Xeon CPU MoE & GEMM benchmark suite.
+#
+# Environment variables (all optional, sensible defaults):
+#   REPO_DIR      Path to sglang checkout (default: /home/mingfeima/sglang-mingfei)
+#   BUILD_DIR     Path to CMake/Ninja build dir containing common_ops*.so
+#                 (default: /home/mingfeima/.build-cpu if present)
+#   PYTHON_BIN    Python interpreter (default: /home/mingfeima/.venv-cpu/bin/python)
+#   NTH           Thread count / OMP_NUM_THREADS (default: 40)
+#   CORES         CPU core list for taskset (default: 0-$((NTH-1)))
+#   NUMA_NODE     Optional NUMA node for `numactl --membind=$NUMA_NODE`
+#   LD_PRELOAD    Optional preload (e.g. libiomp5.so:libtcmalloc.so)
+#
+# Examples:
+#   ./run.sh gemm
+#   ./run.sh moe
+#   ./run.sh gemm --save-json results/gemm_main.json
+#   ./run.sh compare results/gemm_main.json results/gemm_opt.json
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+REPO_DIR="${REPO_DIR:-/home/mingfeima/sglang-mingfei}"
+if [[ -z "${BUILD_DIR:-}" && -d "/home/mingfeima/.build-cpu" ]]; then
+    BUILD_DIR="/home/mingfeima/.build-cpu"
+fi
+if [[ -z "${PYTHON_BIN:-}" ]]; then
+    if [[ -x "/home/mingfeima/.venv-cpu/bin/python" ]]; then
+        PYTHON_BIN="/home/mingfeima/.venv-cpu/bin/python"
+    else
+        PYTHON_BIN="$(command -v python3)"
+    fi
+fi
+
+NTH="${NTH:-40}"
+CORES="${CORES:-0-$((NTH - 1))}"
+
+CMD="${1:-help}"
+shift || true
+
+if [[ "$CMD" == "compare" ]]; then
+    exec "$PYTHON_BIN" "$SCRIPT_DIR/compare.py" "$@"
+elif [[ "$CMD" == "gemm" ]]; then
+    TARGET="$SCRIPT_DIR/bench_gemm.py"
+elif [[ "$CMD" == "moe" ]]; then
+    TARGET="$SCRIPT_DIR/bench_moe.py"
+else
+    cat <<EOF
+Usage: $0 <gemm|moe|compare> [optional args...]
+
+Examples:
+  $0 gemm
+  $0 moe
+  $0 gemm --save-json results/gemm_head.json
+  $0 moe  --save-json results/moe_head.json
+  $0 compare results/moe_main.json results/moe_head.json
+EOF
+    exit 0
+fi
+
+export REPO_DIR
+export OMP_NUM_THREADS="$NTH"
+export MKL_NUM_THREADS="$NTH"
+
+# Match OpenMP affinity to whichever runtime is preloaded
+if [[ "${LD_PRELOAD:-}" == *"libiomp5"* ]]; then
+    export KMP_AFFINITY="${KMP_AFFINITY:-granularity=fine,compact,1,0}"
+    export KMP_BLOCKTIME="${KMP_BLOCKTIME:-1}"
+else
+    export OMP_PROC_BIND="${OMP_PROC_BIND:-close}"
+    export OMP_PLACES="${OMP_PLACES:-cores}"
+fi
+
+PP="$REPO_DIR/python:$REPO_DIR/python/sglang/kernels/aot/python"
+if [[ -n "${BUILD_DIR:-}" ]]; then
+    PP="$PP:$BUILD_DIR"
+fi
+export PYTHONPATH="${PP}${PYTHONPATH:+:$PYTHONPATH}"
+
+PREFIX=(taskset -c "$CORES")
+if [[ -n "${NUMA_NODE:-}" ]] && command -v numactl >/dev/null 2>&1; then
+    PREFIX=(numactl --membind="$NUMA_NODE" "${PREFIX[@]}")
+fi
+
+echo ">>> ${PREFIX[*]} OMP_NUM_THREADS=$NTH $PYTHON_BIN $TARGET $*" >&2
+exec "${PREFIX[@]}" "$PYTHON_BIN" "$TARGET" "$@"
