@@ -13,6 +13,7 @@ from __future__ import annotations
 GEMM_M_LIST = [
     # decode
     1,
+    3,
     4,
     16,
     # prefill
@@ -30,6 +31,11 @@ GEMM_SHAPES = [
     (2112, 2816, "gemma4-26b-a4b"),
     (4096, 7168, "deepseek-v3-tp8"),
     (4096, 2048, "qwen3.5-35b-a3b"),
+    (17408, 5120, "qwen3.8"),
+    (5120, 8704, "qwen3.8"),
+    (8192, 5120, "qwen3.8"),
+    (5120, 3072, "qwen3.8"),
+    (7168, 5120, "qwen3.8"),
     (4096, 4096, "glm-5.3-flash"),
     (4096, 1024, "generic-smallK"),
     (12288, 4096, "generic-largeN"),
