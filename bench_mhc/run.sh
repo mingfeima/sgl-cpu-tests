@@ -62,8 +62,41 @@ fi
 export REPO_DIR
 export OMP_NUM_THREADS="$NTH"
 export MKL_NUM_THREADS="$NTH"
-# Keep large temporary buffers on heap reuse to avoid glibc mmap page-fault storms at S=1K..4K.
-export MALLOC_MMAP_THRESHOLD_="${MALLOC_MMAP_THRESHOLD_:-268435456}"
+
+# Require libtcmalloc or libjemalloc to avoid glibc mmap/trim page-fault jitter.
+if [[ "${LD_PRELOAD:-}" != *"tcmalloc"* && "${LD_PRELOAD:-}" != *"jemalloc"* ]]; then
+    ALLOC_LIB=""
+    for cand in \
+        "${CONDA_PREFIX:+${CONDA_PREFIX}/lib/libtcmalloc.so.4}" \
+        "$HOME/.local/lib/libtcmalloc.so.4" \
+        "$HOME/.local/lib/libtcmalloc_minimal.so.4" \
+        "/usr/lib64/libtcmalloc.so.4" \
+        "/usr/lib64/libtcmalloc_minimal.so.4" \
+        "/usr/lib/x86_64-linux-gnu/libtcmalloc.so.4" \
+        "/lib/x86_64-linux-gnu/libtcmalloc.so.4" \
+        "/lib/x86_64-linux-gnu/libtcmalloc_minimal.so.4" \
+        "$HOME/.local/lib/libjemalloc.so" \
+        "$HOME/packages/jemalloc-5.3.0/lib/libjemalloc.so" \
+        "/usr/lib64/libjemalloc.so.2" \
+        "/usr/lib/x86_64-linux-gnu/libjemalloc.so.2"; do
+        if [[ -n "$cand" && -f "$cand" ]]; then
+            ALLOC_LIB="$cand"
+            break
+        fi
+    done
+    if [[ -z "$ALLOC_LIB" ]]; then
+        echo "ERROR: libtcmalloc or libjemalloc is required to avoid allocator jitter, but none was found." >&2
+        echo "Install gperftools/jemalloc into \$HOME/.local/lib or set LD_PRELOAD=/path/to/libtcmalloc.so.4" >&2
+        exit 1
+    fi
+    export LD_PRELOAD="${ALLOC_LIB}${LD_PRELOAD:+:${LD_PRELOAD}}"
+fi
+
+if [[ "${LD_PRELOAD:-}" == *"tcmalloc"* ]]; then
+    export TCMALLOC_RELEASE_RATE="${TCMALLOC_RELEASE_RATE:-0}"
+elif [[ "${LD_PRELOAD:-}" == *"jemalloc"* ]]; then
+    export MALLOC_CONF="${MALLOC_CONF:-oversize_threshold:1,background_thread:true,metadata_thp:auto,dirty_decay_ms:-1,muzzy_decay_ms:-1}"
+fi
 
 # Match OpenMP affinity to whichever runtime is preloaded
 if [[ "${LD_PRELOAD:-}" == *"libiomp5"* ]]; then
