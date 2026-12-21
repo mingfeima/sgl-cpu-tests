@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Runner wrapper for the GLM-5.3-Flash Xeon CPU mHC benchmark suite.
+#
+# Environment variables (all optional, sensible defaults):
+#   REPO_DIR      Path to sglang checkout (default: /home/mingfeima/sglang-mingfei)
+#   BUILD_DIR     Path to CMake/Ninja build dir containing common_ops*.so
+#                 (default: /home/mingfeima/.build-cpu if present)
+#   PYTHON_BIN    Python interpreter (default: /home/mingfeima/.venv/bin/python or .venv-cpu)
+#   NTH           Thread count / OMP_NUM_THREADS (default: 40)
+#   CORES         CPU core list for taskset (default: 0-$((NTH-1)))
+#   NUMA_NODE     NUMA node for `numactl --membind=$NUMA_NODE` (default: 0)
+#   LD_PRELOAD    Optional preload (e.g. libiomp5.so:libtcmalloc.so)
+#
+# Examples:
+#   ./run.sh mhc
+#   ./run.sh mhc --ops pre boundary --M 20,1024,2048,4096
+#   ./run.sh mhc --save-json results/mhc_main.json
+#   ./run.sh compare results/mhc_main.json results/mhc_opt.json
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+REPO_DIR="${REPO_DIR:-/home/mingfeima/sglang-mingfei}"
+if [[ -z "${BUILD_DIR:-}" && -d "/home/mingfeima/.build-cpu" ]]; then
+    BUILD_DIR="/home/mingfeima/.build-cpu"
+fi
+if [[ -z "${PYTHON_BIN:-}" ]]; then
+    if [[ -x "/home/mingfeima/.venv/bin/python" ]]; then
+        PYTHON_BIN="/home/mingfeima/.venv/bin/python"
+    elif [[ -x "/home/mingfeima/.venv-cpu/bin/python" ]]; then
+        PYTHON_BIN="/home/mingfeima/.venv-cpu/bin/python"
+    else
+        PYTHON_BIN="$(command -v python3)"
+    fi
+fi
+
+NTH="${NTH:-40}"
+CORES="${CORES:-0-$((NTH - 1))}"
+NUMA_NODE="${NUMA_NODE:-0}"
+
+CMD="${1:-help}"
+shift || true
+
+if [[ "$CMD" == "compare" ]]; then
+    exec "$PYTHON_BIN" "$SCRIPT_DIR/compare.py" "$@"
+elif [[ "$CMD" == "mhc" ]]; then
+    TARGET="$SCRIPT_DIR/bench_mhc.py"
+else
+    cat <<EOF
+Usage: $0 <mhc|compare> [optional args...]
+
+Examples:
+  $0 mhc
+  $0 mhc --ops pre boundary --M 20,1024,2048,4096
+  $0 mhc --verify --save-json results/mhc_head.json
+  $0 compare results/mhc_main.json results/mhc_head.json
+EOF
+    exit 0
+fi
+
+export REPO_DIR
+export OMP_NUM_THREADS="$NTH"
+export MKL_NUM_THREADS="$NTH"
+# Keep large temporary buffers on heap reuse to avoid glibc mmap page-fault storms at S=1K..4K.
+export MALLOC_MMAP_THRESHOLD_="${MALLOC_MMAP_THRESHOLD_:-268435456}"
+
+# Match OpenMP affinity to whichever runtime is preloaded
+if [[ "${LD_PRELOAD:-}" == *"libiomp5"* ]]; then
+    export KMP_AFFINITY="${KMP_AFFINITY:-granularity=fine,compact,1,0}"
+    export KMP_BLOCKTIME="${KMP_BLOCKTIME:-1}"
+else
+    export OMP_PROC_BIND="${OMP_PROC_BIND:-close}"
+    export OMP_PLACES="${OMP_PLACES:-cores}"
+fi
+
+PP="$REPO_DIR/python:$REPO_DIR/python/sglang/kernels/aot/python"
+if [[ -n "${BUILD_DIR:-}" ]]; then
+    PP="$PP:$BUILD_DIR"
+fi
+export PYTHONPATH="${PP}${PYTHONPATH:+:$PYTHONPATH}"
+
+PREFIX=(taskset -c "$CORES")
+if [[ -n "${NUMA_NODE:-}" ]] && command -v numactl >/dev/null 2>&1; then
+    PREFIX=(numactl --membind="$NUMA_NODE" "${PREFIX[@]}")
+fi
+
+echo ">>> ${PREFIX[*]} OMP_NUM_THREADS=$NTH $PYTHON_BIN $TARGET $*" >&2
+exec "${PREFIX[@]}" "$PYTHON_BIN" "$TARGET" "$@"
