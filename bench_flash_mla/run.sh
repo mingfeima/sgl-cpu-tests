@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Runner wrapper for Xeon CPU flash_mla_sparse_fwd_cpu benchmark.
+# Runner wrapper for Xeon CPU flash_mla_sparse_fwd_cpu & dequantize_k_cache_paged_dsa_cpu benchmarks.
 #
 # Examples:
 #   ./run.sh flash_mla
 #   ./run.sh flash_mla --categories decode --verify
+#   ./run.sh dequant
+#   ./run.sh dequant --pattern sequential --tokens 16,128,512,2048
 #   ./run.sh flash_mla --label base --save-json results/base.json
 #   ./run.sh compare results/base.json results/opt.json
 
@@ -12,14 +14,18 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 REPO_DIR="${REPO_DIR:-/home/mingfeima/sglang-mingfei}"
-if [[ -z "${BUILD_DIR:-}" && -d "/home/mingfeima/.build-cpu" ]]; then
-    BUILD_DIR="/home/mingfeima/.build-cpu"
-fi
 if [[ -z "${PYTHON_BIN:-}" ]]; then
     if [[ -x "/home/mingfeima/.venv/bin/python" ]]; then
         PYTHON_BIN="/home/mingfeima/.venv/bin/python"
     else
         PYTHON_BIN="$(command -v python3)"
+    fi
+fi
+if [[ -z "${BUILD_DIR+x}" && -d "/home/mingfeima/.build-cpu" ]]; then
+    _CAND_SO="$(ls -t /home/mingfeima/.build-cpu/common_ops*.so 2>/dev/null | head -n1 || true)"
+    _INST_SO="$("$PYTHON_BIN" -c 'import glob, os, sgl_kernel; print((glob.glob(os.path.join(os.path.dirname(sgl_kernel.__file__), "common_ops*.so")) or [""])[0])' 2>/dev/null || true)"
+    if [[ -n "$_CAND_SO" && ( -z "$_INST_SO" || "$_CAND_SO" -nt "$_INST_SO" ) ]]; then
+        BUILD_DIR="/home/mingfeima/.build-cpu"
     fi
 fi
 
@@ -28,7 +34,7 @@ CORES="${CORES:-0-$((NTH - 1))}"
 NUMA_NODE="${NUMA_NODE:-0}"
 
 CMD="${1:-flash_mla}"
-if [[ "$CMD" == "flash_mla" || "$CMD" == "compare" || "$CMD" == "help" || "$CMD" == "-h" || "$CMD" == "--help" ]]; then
+if [[ "$CMD" == "flash_mla" || "$CMD" == "dequant" || "$CMD" == "compare" || "$CMD" == "help" || "$CMD" == "-h" || "$CMD" == "--help" ]]; then
     shift || true
 else
     CMD="flash_mla"
@@ -38,13 +44,17 @@ if [[ "$CMD" == "compare" ]]; then
     exec "$PYTHON_BIN" "$SCRIPT_DIR/../bench_gdn/compare.py" "$@"
 elif [[ "$CMD" == "flash_mla" ]]; then
     TARGET="$SCRIPT_DIR/bench_flash_mla.py"
+elif [[ "$CMD" == "dequant" ]]; then
+    TARGET="$SCRIPT_DIR/bench_dequant_k_cache.py"
 else
     cat <<EOF
-Usage: $0 <flash_mla|compare> [optional args...]
+Usage: $0 <flash_mla|dequant|compare> [optional args...]
 
 Examples:
   $0 flash_mla
   $0 flash_mla --categories decode --verify
+  $0 dequant
+  $0 dequant --pattern sequential --tokens 16,128,512,2048
   $0 flash_mla --label base --save-json results/base.json
   $0 compare results/base.json results/opt.json
 EOF
@@ -94,9 +104,9 @@ else
     export OMP_PLACES="${OMP_PLACES:-cores}"
 fi
 
-PP="$REPO_DIR/python:$REPO_DIR/python/sglang/kernels/aot/python"
+PP="$REPO_DIR/python"
 if [[ -n "${BUILD_DIR:-}" ]]; then
-    PP="$PP:$BUILD_DIR"
+    PP="$PP:$REPO_DIR/python/sglang/kernels/aot/python:$BUILD_DIR"
 fi
 export PYTHONPATH="${PP}${PYTHONPATH:+:$PYTHONPATH}"
 
