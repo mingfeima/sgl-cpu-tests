@@ -90,8 +90,14 @@ def make_int4_moe_weights(
     return w1p, w2p, s1p, s2p, z1p, z2p
 
 
-def make_routing(M: int, E: int, topk: int):
-    scores = torch.softmax(torch.randn(M, E, dtype=torch.float32), dim=-1)
+def make_routing(M: int, E: int, topk: int, routing: str = "uniform", zipf_alpha: float = 1.0):
+    logits = torch.randn(M, E, dtype=torch.float32)
+    if routing in ("zipf", "zipf_clustered"):
+        bias = -zipf_alpha * torch.log(torch.arange(1, E + 1, dtype=torch.float32))
+        if routing == "zipf":
+            bias = bias[torch.randperm(E)]
+        logits = logits + bias
+    scores = torch.softmax(logits, dim=-1)
     topk_weights, topk_ids = torch.topk(scores, topk)
     return topk_weights, topk_ids.to(torch.int32)
 
@@ -272,6 +278,18 @@ def main():
     parser.add_argument("--int4-algo", choices=["gptq", "awq"], default="gptq")
     parser.add_argument("--asymmetric", action="store_true", help="Use asymmetric INT4 qzeros.")
     parser.add_argument("--act-dtype", choices=["bf16", "fp16"], default="bf16")
+    parser.add_argument(
+        "--routing",
+        choices=["uniform", "zipf", "zipf_clustered"],
+        default="uniform",
+        help="Expert routing distribution (default: uniform).",
+    )
+    parser.add_argument(
+        "--zipf-alpha",
+        type=float,
+        default=1.0,
+        help="Zipf exponent alpha when --routing is zipf/zipf_clustered (default: 1.0).",
+    )
     parser.add_argument("--warmup", type=int, default=None)
     parser.add_argument("--iters", type=int, default=None)
     parser.add_argument("--seed", type=int, default=42)
@@ -297,14 +315,16 @@ def main():
                 f"No MoE shapes matched --models {model_filters}. Available: {', '.join(available)}"
             )
 
+    routing_desc = args.routing if args.routing == "uniform" else f"{args.routing}(a={args.zipf_alpha:g})"
     meta = collect_metadata(loaded_from, ops, label=args.label)
     meta["benchmark"] = "moe"
     meta["act_dtype"] = args.act_dtype
     meta["mxfp4_mode"] = mxfp4_mode
+    meta["routing"] = routing_desc
 
     print(
         f"MoE Benchmark (median ms) | Label={meta['label']} | Threads={meta['num_threads']} | "
-        f"PyTorch={meta['torch_version']} | Ops={meta['loaded_from']} | MXFP4={mxfp4_mode}"
+        f"PyTorch={meta['torch_version']} | Ops={meta['loaded_from']} | MXFP4={mxfp4_mode} | Routing={routing_desc}"
     )
     col_hdr = " | ".join(f"{COL_LABELS[dt]:>9s}" for dt in dtypes)
     header = f"{'Model':<16s} | {'E/k/N/K':<19s} | {'M':>5s} | {col_hdr}"
@@ -326,7 +346,7 @@ def main():
 
             torch.manual_seed(args.seed)
             a = torch.randn(M, K, dtype=act_dtype) * 0.1
-            tw, tid = make_routing(M, E, topk)
+            tw, tid = make_routing(M, E, topk, routing=args.routing, zipf_alpha=args.zipf_alpha)
 
             cells: list[str] = []
             for dt in dtypes:

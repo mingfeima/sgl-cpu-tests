@@ -57,11 +57,14 @@ GEMM_SHAPES = [
 MOE_M_LIST = [
     # decode
     1,
+    3,
     4,
     16,
     # prefill
     256,
+    512,
     1024,
+    2048,
     4096,
 ]
 
@@ -69,9 +72,11 @@ MOE_M_LIST = [
 # activation: "silu", "gelu", or "swiglu" (clamped swiglu with alpha=1.702, limit=7.0)
 MOE_SHAPES = [
     (32, 4, 2880, 2880, "gpt-oss-20b", "swiglu", True),
+    (128, 8, 352, 2816, "gemma4-26b-a4b-tp2", "gelu", False),
     (128, 8, 704, 2816, "gemma4-26b-a4b", "gelu", False),
     (256, 8, 384, 7168, "deepseek-v3-tp8", "silu", False),
     (256, 8, 512, 2048, "qwen3.5-35b-a3b", "silu", False),
+    (256, 8, 256, 2048, "qwen3.6-35b-a3b-tp2", "silu", False),
     (128, 8, 1024, 4096, "glm-5.3-flash", "silu", False),
     (288, 8, 256, 2048, "glm-5-next", "silu", False),
 ]
