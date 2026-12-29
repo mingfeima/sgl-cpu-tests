@@ -87,6 +87,16 @@ def _estimate_prefill_flops(family: str, T: int, H: int, Hv: int, D: int) -> flo
     return float(num_chunks * (intra + inter))
 
 
+def _gdn_supports_out(ops) -> bool:
+    if not hasattr(ops, "chunk_gated_delta_rule_cpu"):
+        return False
+    try:
+        schema = str(ops.chunk_gated_delta_rule_cpu.default._schema)
+        return "Tensor(b!)? out" in schema or "out=" in schema
+    except Exception:
+        return False
+
+
 def _kda_supports_out(ops) -> bool:
     if not hasattr(ops, "chunk_kda_cpu"):
         return False
@@ -115,10 +125,11 @@ def bench_gdn_prefill(
 ) -> None:
     if not shapes:
         return
-    print("\n[1] GDN Prefill (chunk_gated_delta_rule_cpu) — Qwen3-Next / Qwen3.5")
+    has_out = _gdn_supports_out(ops)
+    print(f"\n[1] GDN Prefill (chunk_gated_delta_rule_cpu, out_support={has_out}) — Qwen3-Next / Qwen3.5 / Qwen3.8")
     hdr = (
         f"{'Config':<18s} | {'H/Hv/D':<11s} | {'T':>5s} | "
-        f"{'Median(ms)':>10s} | {'Min(ms)':>8s} | {'Model(ms)':>9s} | "
+        f"{'Default(ms)':>11s} | {'InPlace(ms)':>11s} | {'Model(ms)':>9s} | "
         f"{'tok/s':>10s} | {'TFLOP/s':>7s}"
     )
     print(hdr)
@@ -145,20 +156,33 @@ def bench_gdn_prefill(
             if args.iters is not None:
                 it = args.iters
 
-            _, st = bench_fn(
+            _, st_def = bench_fn(
                 lambda: ops.chunk_gated_delta_rule_cpu(
                     q, k, v, g, beta, state, True, cu, False, True, idx, 1e-6
                 ),
                 wu,
                 it,
             )
-            med = st["median_ms"]
+
+            st_inp = None
+            if has_out:
+                out_buf = torch.empty(1, T, s.Hv, s.D, dtype=ACT_DTYPE)
+                _, st_inp = bench_fn(
+                    lambda: ops.chunk_gated_delta_rule_cpu(
+                        q, k, v, g, beta, state, True, cu, False, True, idx, 1e-6, out_buf
+                    ),
+                    wu,
+                    it,
+                )
+
+            best_med = st_inp["median_ms"] if st_inp is not None else st_def["median_ms"]
             flops = _estimate_prefill_flops("gdn", T, s.H, s.Hv, s.D)
-            tflops = flops / (med * 1e-3) / 1e12
-            toks_s = T / (med * 1e-3)
+            tflops = flops / (best_med * 1e-3) / 1e12
+            toks_s = T / (best_med * 1e-3)
+            inp_str = f"{st_inp['median_ms']:11.3f}" if st_inp is not None else f"{'N/A':>11s}"
             print(
                 f"{s.tag:<18s} | {f'{s.H}/{s.Hv}/{s.D}':<11s} | {T:5d} | "
-                f"{med:10.3f} | {st['min_ms']:8.3f} | {med * s.num_layers:9.1f} | "
+                f"{st_def['median_ms']:11.3f} | {inp_str} | {best_med * s.num_layers:9.1f} | "
                 f"{toks_s:10.0f} | {tflops:7.2f}"
             )
             records.append({
@@ -172,10 +196,26 @@ def bench_gdn_prefill(
                 "D": s.D,
                 "phase": "prefill",
                 "T": T,
-                "tflops": tflops,
-                "toks_per_sec": toks_s,
-                **st,
+                "tflops": flops / (st_def["median_ms"] * 1e-3) / 1e12,
+                "toks_per_sec": T / (st_def["median_ms"] * 1e-3),
+                **st_def,
             })
+            if st_inp is not None:
+                records.append({
+                    "case": f"gdn_prefill_out {s.tag} T={T}",
+                    "op": "gdn_prefill",
+                    "family": "gdn",
+                    "model": s.model,
+                    "tp": s.tp,
+                    "H": s.H,
+                    "Hv": s.Hv,
+                    "D": s.D,
+                    "phase": "prefill",
+                    "T": T,
+                    "tflops": tflops,
+                    "toks_per_sec": toks_s,
+                    **st_inp,
+                })
 
 
 def bench_kda_prefill(

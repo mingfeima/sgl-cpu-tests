@@ -50,7 +50,11 @@ class LinearAttnShape:
 # Qwen3-Next / Qwen3.5 (GDN) shapes across TP degrees
 # ---------------------------------------------------------------------------
 GDN_SHAPES: list[LinearAttnShape] = [
-    # Qwen3.5-35B-A3B / Qwen3-Next-80B (H=16, Hv=32, D=128)
+    # Qwen3.8-27B (H=16, Hv=48, D=128, 48 GDN layers)
+    LinearAttnShape("qwen3.8-27b", "gdn", 1, 16, 48, 128, 48, torch.bfloat16),
+    LinearAttnShape("qwen3.8-27b", "gdn", 2, 8, 24, 128, 48, torch.bfloat16),
+    LinearAttnShape("qwen3.8-27b", "gdn", 4, 4, 12, 128, 48, torch.bfloat16),
+    # Qwen3.5-35B-A3B / Qwen3.6-35B-A3B / Qwen3-Next-80B (H=16, Hv=32, D=128)
     LinearAttnShape("qwen3.5-35b", "gdn", 1, 16, 32, 128, 30, torch.bfloat16),
     LinearAttnShape("qwen3.5-35b", "gdn", 2, 8, 16, 128, 30, torch.bfloat16),
     LinearAttnShape("qwen3.5-35b", "gdn", 4, 4, 8, 128, 30, torch.bfloat16),
@@ -79,6 +83,7 @@ PREFILL_T_LIST: list[int] = [1024, 2048, 4096, 8192]
 # Default decode (batch_size, steps) pairs: steps=1 is normal decode, steps=4 is MTP K=3 verify
 DECODE_CASES: list[tuple[int, int, str]] = [
     (1, 1, "bs=1 decode"),
+    (3, 1, "bs=3 decode"),
     (8, 1, "bs=8 decode"),
     (20, 1, "req=20 decode"),
     (32, 1, "bs=32 decode"),
@@ -86,4 +91,4 @@ DECODE_CASES: list[tuple[int, int, str]] = [
     (20, 4, "req=20 MTP K=3"),
 ]
 
-DECODE_B_LIST: list[int] = [1, 8, 20, 32, 64]
+DECODE_B_LIST: list[int] = [1, 3, 8, 20, 32, 64]
