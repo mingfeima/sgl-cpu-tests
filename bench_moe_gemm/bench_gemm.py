@@ -94,16 +94,16 @@ def prepare_weights(
         if "bf16" in dtypes:
             weights["bf16"] = ops.convert_weight_packed(w_bf16)
 
-    if "int8" in dtypes:
+    if "int8" in dtypes and N % 32 == 0:
         w = torch.randint(-128, 128, (N, K), dtype=torch.int8)
         weights["int8"] = (ops.convert_weight_packed(w), torch.rand(N, dtype=torch.float32) * 0.01)
 
-    if "fp8" in dtypes:
+    if "fp8" in dtypes and N % 16 == 0:
         w = torch.randn(N, K).clamp(-4, 4).to(torch.float8_e4m3fn)
         s = torch.rand(math.ceil(N / 128), math.ceil(K / 128), dtype=torch.float32) * 0.01
         weights["fp8"] = (ops.convert_weight_packed(w), s)
 
-    if "mxfp4" in dtypes or "mxfp4_w4a16" in dtypes:
+    if ("mxfp4" in dtypes or "mxfp4_w4a16" in dtypes) and N % 32 == 0:
         w4 = torch.randint(0, 256, (N, K // 2), dtype=torch.uint8)
         s4 = torch.randint(120, 130, (N, K // 32), dtype=torch.uint8)
         if "mxfp4" in dtypes:
@@ -115,7 +115,7 @@ def prepare_weights(
             weights["mxfp4_w4a16"] = (CPUQuantMethod.MXFP4_W4A16, wp, sp, None)
 
     for dt, gs in (("int4_g32", 32), ("int4_g128", 128)):
-        if dt in dtypes and K % gs == 0 and N % 8 == 0:
+        if dt in dtypes and K % gs == 0 and N % 32 == 0:
             weights[dt] = make_int4_gemm_weights(ops, N, K, gs, int4_algo, is_symmetric, act_dtype)
 
     return weights
