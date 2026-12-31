@@ -280,15 +280,15 @@ def main():
     parser.add_argument("--act-dtype", choices=["bf16", "fp16"], default="bf16")
     parser.add_argument(
         "--routing",
-        choices=["uniform", "zipf", "zipf_clustered"],
-        default="uniform",
-        help="Expert routing distribution (default: uniform).",
+        nargs="+",
+        default=None,
+        help="Expert routing distribution(s) (default: uniform zipf). Choices: uniform, zipf, zipf_clustered",
     )
     parser.add_argument(
         "--zipf-alpha",
         type=float,
-        default=1.0,
-        help="Zipf exponent alpha when --routing is zipf/zipf_clustered (default: 1.0).",
+        default=2.0,
+        help="Zipf exponent alpha when --routing includes zipf/zipf_clustered (default: 2.0, matches real heavy-tail MoE skew).",
     )
     parser.add_argument("--warmup", type=int, default=None)
     parser.add_argument("--iters", type=int, default=None)
@@ -315,19 +315,28 @@ def main():
                 f"No MoE shapes matched --models {model_filters}. Available: {', '.join(available)}"
             )
 
-    routing_desc = args.routing if args.routing == "uniform" else f"{args.routing}(a={args.zipf_alpha:g})"
+    valid_routings = ("uniform", "zipf", "zipf_clustered")
+    routings = parse_str_list_arg(args.routing) if args.routing else ["uniform", "zipf"]
+    for r in routings:
+        if r not in valid_routings:
+            raise SystemExit(f"Unknown routing '{r}'. Choices: {', '.join(valid_routings)}")
+
+    def fmt_routing(r: str) -> str:
+        return r if r == "uniform" else f"{r}(a={args.zipf_alpha:g})"
+
+    routing_summary = ", ".join(fmt_routing(r) for r in routings)
     meta = collect_metadata(loaded_from, ops, label=args.label)
     meta["benchmark"] = "moe"
     meta["act_dtype"] = args.act_dtype
     meta["mxfp4_mode"] = mxfp4_mode
-    meta["routing"] = routing_desc
+    meta["routing"] = routing_summary
 
     print(
         f"MoE Benchmark (median ms) | Label={meta['label']} | Threads={meta['num_threads']} | "
-        f"PyTorch={meta['torch_version']} | Ops={meta['loaded_from']} | MXFP4={mxfp4_mode} | Routing={routing_desc}"
+        f"PyTorch={meta['torch_version']} | Ops={meta['loaded_from']} | MXFP4={mxfp4_mode} | Routing={routing_summary}"
     )
     col_hdr = " | ".join(f"{COL_LABELS[dt]:>9s}" for dt in dtypes)
-    header = f"{'Model':<16s} | {'E/k/N/K':<19s} | {'M':>5s} | {col_hdr}"
+    header = f"{'Model':<16s} | {'E/k/N/K':<19s} | {'Routing':<14s} | {'M':>5s} | {col_hdr}"
     print(header)
     print("-" * len(header))
 
@@ -337,38 +346,47 @@ def main():
             ops, E, N, K, has_bias, dtypes, act_dtype, int4_algo, not args.asymmetric, args.seed
         )
         shape_str = f"{E}/{topk}/{N}/{K}"
-        for M in m_list:
-            warmup, iters = default_iters(M, is_moe=True)
-            if args.warmup is not None:
-                warmup = args.warmup
-            if args.iters is not None:
-                iters = args.iters
+        for routing in routings:
+            r_desc = fmt_routing(routing)
+            for M in m_list:
+                warmup, iters = default_iters(M, is_moe=True)
+                if args.warmup is not None:
+                    warmup = args.warmup
+                if args.iters is not None:
+                    iters = args.iters
 
-            torch.manual_seed(args.seed)
-            a = torch.randn(M, K, dtype=act_dtype) * 0.1
-            tw, tid = make_routing(M, E, topk, routing=args.routing, zipf_alpha=args.zipf_alpha)
+                torch.manual_seed(args.seed)
+                a = torch.randn(M, K, dtype=act_dtype) * 0.1
+                tw, tid = make_routing(M, E, topk, routing=routing, zipf_alpha=args.zipf_alpha)
 
-            cells: list[str] = []
-            for dt in dtypes:
-                if dt not in weights:
-                    cells.append(f"{'n/a':>9s}")
-                    continue
-                stats = run_dtype(
-                    ops, dt, a, tw, tid, weights, act_kind, has_bias, warmup, iters
-                )
-                cells.append(f"{stats['median_ms']:9.3f}")
-                records.append({
-                    "case": f"{model} {dt} M={M} ({shape_str})",
-                    "model": model,
-                    "dtype": dt,
-                    "M": M,
-                    "E": E,
-                    "topk": topk,
-                    "N": N,
-                    "K": K,
-                    **stats,
-                })
-            print(f"{model:<16s} | {shape_str:<19s} | {M:5d} | " + " | ".join(cells))
+                cells: list[str] = []
+                for dt in dtypes:
+                    if dt not in weights:
+                        cells.append(f"{'n/a':>9s}")
+                        continue
+                    stats = run_dtype(
+                        ops, dt, a, tw, tid, weights, act_kind, has_bias, warmup, iters
+                    )
+                    cells.append(f"{stats['median_ms']:9.3f}")
+                    case_name = (
+                        f"{model} {dt} {r_desc} M={M} ({shape_str})"
+                        if len(routings) > 1 or routing != "uniform"
+                        else f"{model} {dt} M={M} ({shape_str})"
+                    )
+                    records.append({
+                        "case": case_name,
+                        "model": model,
+                        "dtype": dt,
+                        "routing": r_desc,
+                        "phase": "decode" if M <= 16 else "prefill",
+                        "M": M,
+                        "E": E,
+                        "topk": topk,
+                        "N": N,
+                        "K": K,
+                        **stats,
+                    })
+                print(f"{model:<16s} | {shape_str:<19s} | {r_desc:<14s} | {M:5d} | " + " | ".join(cells))
         print("-" * len(header))
 
     if args.save_json:

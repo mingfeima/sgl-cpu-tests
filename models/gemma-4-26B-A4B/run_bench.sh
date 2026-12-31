@@ -13,6 +13,8 @@ export no_proxy="${no_proxy:+${no_proxy},}localhost,127.0.0.1"
 HOST="${HOST:-127.0.0.1}"
 PORT="${PORT:-30056}"
 MODEL_PATH="${MODEL_PATH:-INCModel4/gemma-4-26B-A4B-it-W4A16-AutoRound}"
+DATASET_NAME="${DATASET_NAME:-random}"
+DATASET_PATH="${DATASET_PATH:-}"
 INPUT_LEN="${INPUT_LEN:-2048}"
 OUTPUT_LEN="${OUTPUT_LEN:-2048}"
 CONCURRENCY="${CONCURRENCY:-3}"
@@ -37,7 +39,7 @@ cmd=(
   --host "${HOST}"
   --port "${PORT}"
   --model "${MODEL_PATH}"
-  --dataset-name random-ids
+  --dataset-name "${DATASET_NAME}"
   --random-input "${INPUT_LEN}"
   --random-output "${OUTPUT_LEN}"
   --random-range-ratio 1.0
@@ -47,28 +49,88 @@ cmd=(
   --seed "${SEED}"
 )
 
+if [[ -n "${DATASET_PATH}" ]]; then
+  cmd+=(--dataset-path "${DATASET_PATH}")
+fi
+
 if [[ -n "${OUTPUT_FILE}" ]]; then
   cmd+=(--output-file "${OUTPUT_FILE}")
 fi
 
-echo "=== [1] Serving Benchmark (BS=${CONCURRENCY}, IN=${INPUT_LEN}, OUT=${OUTPUT_LEN}) ==="
+echo "=== [1] Serving Benchmark (dataset=${DATASET_NAME}, BS=${CONCURRENCY}, IN=${INPUT_LEN}, OUT=${OUTPUT_LEN}) ==="
 "${cmd[@]}"
 
 if [[ "${RUN_PREFILL_PROBE}" == "1" ]]; then
   echo ""
   echo "=== [2] Exact ${INPUT_LEN}-token Single-Request Prefill Probe (/generate, max_new_tokens=1) ==="
-  "${PYTHON_BIN}" - "${HOST}" "${PORT}" "${INPUT_LEN}" <<'PY'
+  "${PYTHON_BIN}" - "${HOST}" "${PORT}" "${INPUT_LEN}" "${MODEL_PATH}" "${SEED}" "${DATASET_PATH}" <<'PY'
+import glob
 import json
+import os
+import random
 import sys
 import time
 import urllib.request
 
-host, port, in_len = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+host, port, in_len, model_path, seed, dataset_path = (
+    sys.argv[1],
+    int(sys.argv[2]),
+    int(sys.argv[3]),
+    sys.argv[4],
+    int(sys.argv[5]),
+    sys.argv[6],
+)
+
+def build_sharegpt_input_ids(target_len: int):
+    path = dataset_path
+    if not path or not os.path.isfile(path):
+        hf_home = os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface"))
+        matches = glob.glob(
+            os.path.join(hf_home, "hub", "datasets--anon8231489123--ShareGPT_Vicuna_unfiltered", "snapshots", "*", "ShareGPT_V3_unfiltered_cleaned_split.json")
+        )
+        if matches:
+            path = matches[0]
+    if not path or not os.path.isfile(path):
+        return None
+    from transformers import AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
+    with open(path) as f:
+        data = json.load(f)
+    rng = random.Random(seed)
+    rng.shuffle(data)
+    ids = []
+    for item in data:
+        convs = item.get("conversations", [])
+        if not convs:
+            continue
+        prompt = convs[0].get("value", "")
+        if not prompt:
+            continue
+        toks = tokenizer.encode(prompt, add_special_tokens=False)
+        if toks:
+            ids.extend(toks)
+            if len(ids) >= target_len:
+                return ids[:target_len]
+    return None
+
+input_ids = None
+try:
+    input_ids = build_sharegpt_input_ids(in_len)
+except Exception as e:
+    print(f"  [warn] ShareGPT prefill probe fallback to synthetic ids: {e}")
+
+if input_ids is not None:
+    print(f"  source: ShareGPT real prompt tokens (len={len(input_ids)})")
+else:
+    input_ids = [100 + (j % 5000) for j in range(in_len)]
+    print(f"  source: synthetic token ids (len={len(input_ids)})")
+
 url = f"http://{host}:{port}/generate"
 times = []
 for i in range(4):
     payload = {
-        "input_ids": [100 + (j % 5000) for j in range(in_len)],
+        "input_ids": input_ids,
         "sampling_params": {"max_new_tokens": 1, "temperature": 0.0},
     }
     req = urllib.request.Request(
